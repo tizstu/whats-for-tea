@@ -18,6 +18,7 @@
     }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
     margin: 0; padding: 24px 16px; background: var(--bg); color: var(--text);
     font: 17px/1.5 system-ui, sans-serif;
@@ -36,18 +37,43 @@
   button:disabled { opacity: .5; cursor: default; }
   .primary { background: var(--accent); color: var(--on-accent); font-weight: 700; }
   #pick { width: 100%; min-height: 58px; margin-top: 12px; font-size: 20px; }
-  form { display: flex; gap: 8px; }
-  input {
+  #add-form { display: flex; gap: 8px; }
+  input, textarea {
     flex: 1; min-width: 0; padding: 0 14px; color: var(--text);
     background: var(--card); border: 1px solid var(--line);
   }
   #message { min-height: 26px; margin: 4px 0; color: var(--muted); }
-  ul { list-style: none; margin: 0; padding: 0; }
-  li {
+  #list { list-style: none; margin: 0; padding: 0; }
+  #list li {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
     border-bottom: 1px solid var(--line); overflow-wrap: anywhere;
   }
-  .remove { background: none; color: var(--muted); padding: 0 8px; text-decoration: underline; }
+  #list span { flex: 1; min-width: 0; }
+  .link { background: none; color: var(--muted); padding: 0 6px; text-decoration: underline; }
+  .secondary { background: var(--card); color: var(--text); border: 1px solid var(--line); font-weight: 700; }
+  #view-recipe { width: 100%; margin-top: 10px; }
+
+  #account { margin-top: 28px; color: var(--muted); }
+  #account p { margin: 0 0 8px; overflow-wrap: anywhere; }
+
+  /* The recipe window */
+  dialog {
+    width: calc(100% - 24px); max-width: 520px; max-height: calc(100dvh - 24px);
+    padding: 20px; overflow-y: auto; overflow-wrap: anywhere;
+    background: var(--card); color: var(--text);
+    border: 1px solid var(--line); border-radius: 14px;
+  }
+  dialog::backdrop { background: rgb(0 0 0 / .55); }
+  dialog h2 { margin: 0 0 4px; font-size: 25px; line-height: 1.25; }
+  dialog h3 { margin: 20px 0 6px; font-size: 18px; }
+  dialog ul, dialog ol { margin: 0; padding-left: 24px; }
+  dialog li { margin-bottom: 6px; }
+  dialog p { margin: 0; color: var(--muted); }
+  dialog label { display: block; margin: 16px 0 4px; font-weight: 700; }
+  dialog input, dialog textarea { display: block; width: 100%; background: var(--bg); }
+  textarea { font: inherit; padding: 10px 14px; border-radius: 10px; resize: vertical; }
+  .actions { display: flex; gap: 8px; margin-top: 20px; }
+  .actions button { flex: 1; }
 </style>
 </head>
 
@@ -57,44 +83,213 @@
   <h1>What's for tea?</h1>
   <div id="result" aria-live="polite">Press the button</div>
   <button id="pick" class="primary">Pick a meal</button>
+  <button id="view-recipe" class="secondary" hidden>View recipe</button>
 
   <h2>Your meals</h2>
-  <form id="add-form">
+  <form id="add-form" hidden>
     <input id="new-meal" maxlength="50" placeholder="Add a meal" aria-label="Add a meal" autocomplete="off">
     <button class="primary">Add</button>
   </form>
   <p id="message" role="status"></p>
   <ul id="list"></ul>
+
+  <div id="account">
+    <p id="account-text" role="status">Connecting to the shared list...</p>
+    <button id="account-button" class="secondary" type="button" hidden>Sign in to edit</button>
+  </div>
 </main>
+
+<!-- The recipe window: one part for reading, one part for editing -->
+<dialog id="recipe" aria-labelledby="recipe-title">
+  <h2 id="recipe-title"></h2>
+
+  <div id="recipe-view">
+    <p id="recipe-info"></p>
+    <div id="recipe-body">
+      <h3>Ingredients</h3>
+      <ul id="recipe-ingredients"></ul>
+      <h3>Method</h3>
+      <ol id="recipe-method"></ol>
+    </div>
+    <div class="actions">
+      <button id="edit-recipe" class="secondary" type="button">Edit recipe</button>
+      <button id="close-recipe" class="primary" type="button">Close</button>
+    </div>
+  </div>
+
+  <form id="recipe-form" hidden>
+    <label for="edit-info">Serves and time</label>
+    <input id="edit-info" maxlength="80" placeholder="Serves 4, 30 minutes" autocomplete="off">
+    <label for="edit-ingredients">Ingredients (one per line)</label>
+    <textarea id="edit-ingredients" rows="8"></textarea>
+    <label for="edit-method">Method (one step per line)</label>
+    <textarea id="edit-method" rows="8"></textarea>
+    <p id="recipe-message" role="status"></p>
+    <div class="actions">
+      <button id="cancel-edit" class="secondary" type="button">Cancel</button>
+      <button class="primary">Save recipe</button>
+    </div>
+  </form>
+</dialog>
 
 <!-- 3. THE BRAIN: what happens when you tap things -->
 <script>
   const STORAGE_KEY = "whats-for-tea-meals";
-  const STARTER_MEALS = ["Spaghetti bolognese", "Fajitas", "Chicken curry", "Fish and chips", "Jacket potatoes", "Stir fry"];
+  const SHARED_KEY = "whats-for-tea-shared-copy";
+
+  // Which Firebase project to use. These settings are meant to be public:
+  // the rules in the Firebase console decide who can change anything.
+  const FIREBASE_CONFIG = {
+    apiKey: "AIzaSyA4aEK_d9wV4sTevzLjyRbdHG7HJXdUbV8",
+    authDomain: "whatsforteadb.firebaseapp.com",
+    projectId: "whatsforteadb",
+    storageBucket: "whatsforteadb.firebasestorage.app",
+    messagingSenderId: "169809493006",
+    appId: "1:169809493006:web:f13f0a2f1793721393d05f"
+  };
+  const FIREBASE_URL = "https://www.gstatic.com/firebasejs/13.5.1/";
+
+  // The sample recipes. Each one is used until someone saves a new version.
+  const STARTER_RECIPES = {
+    "Spaghetti bolognese": {
+      info: "Serves 4, about 50 minutes",
+      ingredients: ["1 tbsp olive oil", "1 onion, finely chopped", "1 carrot, finely chopped", "2 garlic cloves, crushed", "500g beef mince", "2 tbsp tomato puree", "400g tin chopped tomatoes", "200ml beef stock", "1 tsp dried oregano", "400g spaghetti", "Grated parmesan, to serve"],
+      method: ["Heat the oil in a large pan and cook the onion and carrot gently for 8 minutes, until soft.", "Add the garlic and cook for 1 minute.", "Turn up the heat, add the mince and fry until browned all over.", "Stir in the tomato puree, chopped tomatoes, stock and oregano.", "Simmer gently for 30 minutes, stirring now and then, until thick.", "Meanwhile, cook the spaghetti following the packet instructions, then drain.", "Season the sauce, spoon it over the spaghetti and top with parmesan."]
+    },
+    "Fajitas": {
+      info: "Serves 4, about 30 minutes",
+      ingredients: ["500g chicken breast, cut into strips", "2 peppers, sliced", "1 red onion, sliced", "2 tbsp vegetable oil", "2 tsp smoked paprika", "1 tsp ground cumin", "1/2 tsp mild chilli powder", "Juice of 1 lime", "8 flour tortillas", "Salsa, soured cream and grated cheese, to serve"],
+      method: ["Mix the chicken with half the oil, the spices and the lime juice.", "Heat the rest of the oil in a large frying pan over a high heat.", "Fry the peppers and onion for 5 minutes, then lift them out onto a plate.", "Fry the chicken for 6 to 8 minutes, until cooked through with no pink left.", "Return the vegetables to the pan and heat through for 1 minute.", "Warm the tortillas, then fill them with the chicken, vegetables and toppings."]
+    },
+    "Chicken curry": {
+      info: "Serves 4, about 45 minutes",
+      ingredients: ["1 tbsp vegetable oil", "1 large onion, chopped", "3 garlic cloves, crushed", "Thumb-sized piece of ginger, grated", "2 tbsp medium curry powder", "600g boneless chicken thighs, in chunks", "400g tin chopped tomatoes", "200ml coconut milk", "300g basmati rice", "Fresh coriander, to serve"],
+      method: ["Heat the oil in a large pan and cook the onion for 8 to 10 minutes, until golden.", "Add the garlic, ginger and curry powder and stir for 1 minute.", "Add the chicken and stir until coated and lightly browned.", "Pour in the tomatoes and coconut milk and bring to a simmer.", "Cook gently for 20 to 25 minutes, until the chicken is cooked through.", "Meanwhile, cook the rice following the packet instructions.", "Season the curry, scatter over the coriander and serve with the rice."]
+    },
+    "Fish and chips": {
+      info: "Serves 4, about 50 minutes (oven baked)",
+      ingredients: ["1kg floury potatoes, cut into chips", "3 tbsp vegetable oil", "4 skinless cod or haddock fillets", "50g plain flour", "1 egg, beaten", "100g breadcrumbs", "300g frozen peas", "Lemon wedges and tartare sauce, to serve"],
+      method: ["Heat the oven to 220C (200C fan, gas 7).", "Toss the chips in 2 tbsp of the oil, spread out on a large tray and bake for 20 minutes.", "Season the flour. Dip each fillet in flour, then egg, then breadcrumbs.", "Put the fish on an oiled tray and drizzle with the rest of the oil.", "Turn the chips, then bake the fish and chips together for 15 to 20 minutes, until the fish flakes easily.", "Boil the peas for 3 minutes, then drain.", "Serve with lemon wedges and tartare sauce."]
+    },
+    "Jacket potatoes": {
+      info: "Serves 4, about 1 hour 30 minutes",
+      ingredients: ["4 large baking potatoes", "1 tbsp olive oil", "Salt", "Butter", "2 x 400g tins baked beans", "150g cheddar, grated", "Salad, to serve"],
+      method: ["Heat the oven to 200C (180C fan, gas 6).", "Scrub and dry the potatoes, then prick them all over with a fork.", "Rub with the oil and a little salt.", "Bake on the oven shelf for 1 hour 15 minutes, until crisp outside and soft inside.", "Heat the beans in a pan for the last 5 minutes.", "Cut the potatoes open, add butter and top with the beans and cheese.", "Serve with salad."]
+    },
+    "Stir fry": {
+      info: "Serves 4, about 20 minutes",
+      ingredients: ["250g medium egg noodles", "2 tbsp vegetable oil", "500g chicken breast, thinly sliced", "2 garlic cloves, sliced", "Thumb-sized piece of ginger, grated", "1 red pepper, sliced", "150g broccoli, in small florets", "100g mangetout", "4 tbsp soy sauce", "1 tbsp honey", "1 tsp sesame oil"],
+      method: ["Mix the soy sauce, honey and sesame oil in a small bowl.", "Cook the noodles following the packet instructions, then drain.", "Heat half the vegetable oil in a wok over a high heat. Fry the chicken for 5 to 6 minutes, until cooked through, then lift out.", "Add the rest of the oil and stir fry the broccoli and pepper for 3 minutes.", "Add the garlic, ginger and mangetout and cook for 1 minute.", "Return the chicken, add the noodles and sauce, and toss for 1 to 2 minutes until piping hot."]
+    }
+  };
+  const STARTER_MEALS = Object.keys(STARTER_RECIPES);
 
   const result = document.getElementById("result");
   const pickButton = document.getElementById("pick");
   const input = document.getElementById("new-meal");
   const message = document.getElementById("message");
   const list = document.getElementById("list");
+  const viewButton = document.getElementById("view-recipe");
 
-  let meals = loadMeals();
+  const recipeWindow = document.getElementById("recipe");
+  const recipeView = document.getElementById("recipe-view");
+  const recipeForm = document.getElementById("recipe-form");
+  const recipeMessage = document.getElementById("recipe-message");
+  const editInfo = document.getElementById("edit-info");
+  const editIngredients = document.getElementById("edit-ingredients");
+  const editMethod = document.getElementById("edit-method");
+
+  const addForm = document.getElementById("add-form");
+  const accountText = document.getElementById("account-text");
+  const accountButton = document.getElementById("account-button");
+
+  // Start with this device's last copy, then swap in the shared list once it loads.
+  const lastCopy = tidy(readSaved(SHARED_KEY));
+  let meals = lastCopy ? lastCopy.meals : loadOldMeals();
+  let recipes = withSamples(lastCopy ? lastCopy.recipes : {});
   let lastPick = "";
+  let openMeal = "";
+  let cloud = null;     // the Firebase connection, once it is ready
+  let canEdit = false;  // true once an allowed person has signed in
+  let saving = false;
 
-  // Read the saved list, or use the starter meals on a first visit.
-  function loadMeals() {
+  function readSaved(key) {
     try {
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-      if (Array.isArray(saved)) return saved;
-    } catch (error) { /* nothing usable saved, so carry on */ }
-    return [...STARTER_MEALS];
+      return JSON.parse(localStorage.getItem(key));
+    } catch (error) {
+      return null;
+    }
   }
 
-  function saveMeals() {
+  // The list this device kept before sharing was added, or the starter meals.
+  function loadOldMeals() {
+    const saved = readSaved(STORAGE_KEY);
+    return Array.isArray(saved) ? saved.filter(isText) : [...STARTER_MEALS];
+  }
+
+  function isText(value) {
+    return typeof value === "string";
+  }
+
+  // Keep only the parts of the shared data that look right.
+  function tidy(data) {
+    if (!data || !Array.isArray(data.meals)) return null;
+    const good = Object.entries(data.recipes || {}).filter(([, recipe]) =>
+      recipe && Array.isArray(recipe.ingredients) && Array.isArray(recipe.method));
+    return {
+      meals: data.meals.filter(isText),
+      recipes: Object.fromEntries(good.map(([name, recipe]) => [name, {
+        info: isText(recipe.info) ? recipe.info : "",
+        ingredients: recipe.ingredients.filter(isText),
+        method: recipe.method.filter(isText)
+      }]))
+    };
+  }
+
+  // Recipes are stored by meal name in small letters, so "Fajitas" and "fajitas" match.
+  function withSamples(saved) {
+    const samples = STARTER_MEALS.map(name => [name.toLowerCase(), STARTER_RECIPES[name]]);
+    return new Map([...samples, ...Object.entries(saved)]);
+  }
+
+  function getRecipe(meal) {
+    return recipes.get(meal.toLowerCase()) || { info: "", ingredients: [], method: [] };
+  }
+
+  // Show the shared data, and keep a copy for when there is no signal.
+  function useShared(data) {
+    meals = data.meals;
+    recipes = withSamples(data.recipes);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(meals));
+      localStorage.setItem(SHARED_KEY, JSON.stringify(data));
+    } catch (error) { /* the app still works without a copy */ }
+    refresh();
+  }
+
+  function refresh() {
+    addForm.hidden = !canEdit;
+    showMeals();
+    if (recipeWindow.open && recipeForm.hidden) showRecipe();
+  }
+
+  // Save a change for everyone. It starts from the newest shared copy,
+  // so two people editing at once don't wipe out each other's work.
+  async function saveChange(change, status) {
+    if (saving || !cloud) return false;
+    saving = true;
+    status.textContent = "Saving...";
+    try {
+      const saved = await cloud.save(change, { meals: [...meals], recipes: {} });
+      status.textContent = "";
+      useShared(saved);
+      return true;
     } catch (error) {
-      message.textContent = "This browser won't let me save your list.";
+      status.textContent = error.code === "permission-denied"
+        ? "You're not allowed to change this. Try signing in again."
+        : "That didn't save. Check your connection and try again.";
+      return false;
+    } finally {
+      saving = false;
     }
   }
 
@@ -104,23 +299,31 @@
     for (const meal of meals) {
       const row = document.createElement("li");
       const name = document.createElement("span");
+      const recipe = document.createElement("button");
       const remove = document.createElement("button");
       name.textContent = meal;
+      recipe.textContent = "Recipe";
+      recipe.className = "link";
+      recipe.setAttribute("aria-label", "Recipe for " + meal);
+      recipe.addEventListener("click", () => openRecipe(meal));
       remove.textContent = "Remove";
-      remove.className = "remove";
+      remove.className = "link";
       remove.setAttribute("aria-label", "Remove " + meal);
-      remove.addEventListener("click", () => {
-        meals = meals.filter(item => item !== meal);
-        message.textContent = meal + " removed.";
-        saveMeals();
-        showMeals();
+      remove.addEventListener("click", async () => {
+        const saved = await saveChange(data => {
+          data.meals = data.meals.filter(item => item !== meal);
+        }, message);
+        if (saved) message.textContent = meal + " removed.";
       });
-      row.append(name, remove);
+      row.append(name, recipe);
+      if (canEdit) row.append(remove);
       list.append(row);
     }
+    if (!meals.includes(lastPick)) lastPick = "";
     pickButton.disabled = meals.length === 0;
     if (meals.length === 0) result.textContent = "Add a meal to start";
-    else if (!meals.includes(lastPick)) result.textContent = "Press the button";
+    else if (!lastPick) result.textContent = "Press the button";
+    viewButton.hidden = !lastPick;
   }
 
   // Pick at random, never the same meal twice in a row.
@@ -128,9 +331,93 @@
     const choices = meals.length > 1 ? meals.filter(meal => meal !== lastPick) : meals;
     lastPick = choices[Math.floor(Math.random() * choices.length)];
     result.textContent = lastPick;
+    viewButton.hidden = false;
   });
 
-  document.getElementById("add-form").addEventListener("submit", event => {
+  // 4. RECIPES: reading and editing them
+  function fillList(id, lines) {
+    document.getElementById(id).replaceChildren(...lines.map(line => {
+      const item = document.createElement("li");
+      item.textContent = line;
+      return item;
+    }));
+  }
+
+  function showRecipe() {
+    const recipe = getRecipe(openMeal);
+    const empty = recipe.ingredients.length === 0 && recipe.method.length === 0;
+    document.getElementById("recipe-title").textContent = openMeal;
+    document.getElementById("recipe-info").textContent = recipe.info || (empty ? "No recipe yet." : "");
+    document.getElementById("recipe-body").hidden = empty;
+    document.getElementById("edit-recipe").hidden = !canEdit;
+    document.getElementById("edit-recipe").textContent = empty ? "Add recipe" : "Edit recipe";
+    fillList("recipe-ingredients", recipe.ingredients);
+    fillList("recipe-method", recipe.method);
+    recipeForm.hidden = true;
+    recipeView.hidden = false;
+  }
+
+  function openRecipe(meal) {
+    openMeal = meal;
+    showRecipe();
+    recipeWindow.showModal();
+    recipeWindow.scrollTop = 0;
+  }
+
+  function editRecipe() {
+    const recipe = getRecipe(openMeal);
+    editInfo.value = recipe.info || "";
+    editIngredients.value = recipe.ingredients.join("\n");
+    editMethod.value = recipe.method.join("\n");
+    recipeMessage.textContent = "";
+    recipeView.hidden = true;
+    recipeForm.hidden = false;
+    recipeWindow.scrollTop = 0;
+    editIngredients.focus({ preventScroll: true });
+  }
+
+  // One line each, without blank lines or pasted-in bullets and step numbers.
+  function toLines(text) {
+    return text.split("\n").map(line => line.trim().replace(/^(\d+[.)]|[-*•])\s+/, "")).filter(Boolean);
+  }
+
+  // Ask before throwing away anything typed but not saved.
+  function okToLeave() {
+    if (recipeForm.hidden) return true;
+    const recipe = getRecipe(openMeal);
+    const unchanged = editInfo.value === (recipe.info || "")
+      && editIngredients.value === recipe.ingredients.join("\n")
+      && editMethod.value === recipe.method.join("\n");
+    return unchanged || confirm("Leave without saving your changes?");
+  }
+
+  viewButton.addEventListener("click", () => openRecipe(lastPick));
+  document.getElementById("edit-recipe").addEventListener("click", editRecipe);
+  document.getElementById("close-recipe").addEventListener("click", () => recipeWindow.close());
+  document.getElementById("cancel-edit").addEventListener("click", () => {
+    if (okToLeave()) showRecipe();
+  });
+  recipeWindow.addEventListener("cancel", event => {
+    if (!okToLeave()) event.preventDefault();
+  });
+
+  recipeForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const meal = openMeal;
+    const updated = {
+      info: editInfo.value.trim(),
+      ingredients: toLines(editIngredients.value),
+      method: toLines(editMethod.value)
+    };
+    const saved = await saveChange(data => {
+      data.recipes[meal.toLowerCase()] = updated;
+    }, recipeMessage);
+    if (!saved || openMeal !== meal) return;
+    showRecipe();
+    recipeWindow.scrollTop = 0;
+  });
+
+  addForm.addEventListener("submit", async event => {
     event.preventDefault();
     const meal = input.value.trim();
     if (!meal) {
@@ -141,14 +428,90 @@
       message.textContent = meal + " is already on the list.";
       return;
     }
-    meals.push(meal);
-    input.value = "";
+    const saved = await saveChange(data => {
+      if (!data.meals.some(item => item.toLowerCase() === meal.toLowerCase())) data.meals.push(meal);
+    }, message);
+    if (!saved) return;
+    if (input.value.trim() === meal) input.value = "";
     message.textContent = meal + " added.";
-    saveMeals();
-    showMeals();
   });
 
-  showMeals();
+  // 5. SHARING: the online copy that everyone sees
+  async function connect() {
+    try {
+      const [app, auth, store] = await Promise.all(
+        ["app", "auth", "firestore"].map(part => import(FIREBASE_URL + "firebase-" + part + ".js")));
+      const project = app.initializeApp(FIREBASE_CONFIG);
+      const db = store.getFirestore(project);
+      const login = auth.getAuth(project);
+      const sharedDoc = store.doc(db, "app", "shared");
+
+      cloud = {
+        save: (change, firstVersion) => store.runTransaction(db, async step => {
+          const current = await step.get(sharedDoc);
+          const data = (current.exists() && tidy(current.data())) || structuredClone(firstVersion);
+          change(data);
+          step.set(sharedDoc, data);
+          return data;
+        }),
+        signIn: () => {
+          const google = new auth.GoogleAuthProvider();
+          google.setCustomParameters({ prompt: "select_account" });
+          return auth.signInWithPopup(login, google);
+        },
+        signOut: () => auth.signOut(login),
+        isSignedIn: () => Boolean(login.currentUser)
+      };
+
+      // Runs now, and again whenever anyone saves a change.
+      store.onSnapshot(sharedDoc, latest => {
+        const data = latest.exists() && tidy(latest.data());
+        if (data) useShared(data);
+      }, () => {
+        message.textContent = "Can't load the shared list right now. You can still pick a meal.";
+      });
+
+      // The rules only let allowed people read "access/check", so it tells us who can edit.
+      auth.onAuthStateChanged(login, async user => {
+        let allowed = false;
+        let text = "Sign in to change meals and recipes.";
+        if (user) {
+          try {
+            await store.getDocFromServer(store.doc(db, "access", "check"));
+            allowed = true;
+            text = "Signed in as " + user.email + ". Changes are shared with everyone.";
+          } catch (error) {
+            text = error.code === "permission-denied"
+              ? user.email + " isn't on the list of people who can edit."
+              : "Couldn't check whether you can edit. Reload the page to try again.";
+          }
+        }
+        if (login.currentUser !== user) return;
+        canEdit = allowed;
+        accountText.textContent = text;
+        accountButton.textContent = user ? "Sign out" : "Sign in to edit";
+        accountButton.hidden = false;
+        refresh();
+      });
+    } catch (error) {
+      accountText.textContent = "Can't connect right now, so editing is off. You can still pick a meal.";
+    }
+  }
+
+  accountButton.addEventListener("click", async () => {
+    try {
+      if (cloud.isSignedIn()) await cloud.signOut();
+      else await cloud.signIn();
+    } catch (error) {
+      if (["auth/popup-closed-by-user", "auth/cancelled-popup-request"].includes(error.code)) return;
+      accountText.textContent = error.code === "auth/popup-blocked"
+        ? "Your browser blocked the sign-in window. Allow pop-ups for this page and try again."
+        : "Sign-in didn't work. Please try again.";
+    }
+  });
+
+  refresh();
+  connect();
 </script>
 </body>
 </html>
