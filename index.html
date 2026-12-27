@@ -53,6 +53,7 @@
   .secondary { background: var(--card); color: var(--text); border: 1px solid var(--line); font-weight: 700; }
   #view-recipe { width: 100%; margin-top: 10px; }
 
+  #download { width: 100%; margin-top: 20px; }
   #account { margin-top: 28px; color: var(--muted); }
   #account p { margin: 0 0 8px; overflow-wrap: anywhere; }
 
@@ -92,6 +93,7 @@
   </form>
   <p id="message" role="status"></p>
   <ul id="list"></ul>
+  <button id="download" class="secondary" type="button">Download my recipes</button>
 
   <div id="account">
     <p id="account-text" role="status">Connecting to the shared list...</p>
@@ -434,6 +436,43 @@
     if (!saved) return;
     if (input.value.trim() === meal) input.value = "";
     message.textContent = meal + " added.";
+  });
+
+  // Put every recipe into one plain text file, as a backup to keep or print.
+  function recipesAsText() {
+    const section = (title, lines) => lines.length ? ["", title, ...lines] : [];
+    const write = name => {
+      const recipe = getRecipe(name);
+      const empty = recipe.ingredients.length === 0 && recipe.method.length === 0;
+      return [
+        name.toUpperCase(),
+        ...(recipe.info ? [recipe.info] : []),
+        ...(empty ? ["No recipe yet."] : []),
+        ...section("Ingredients", recipe.ingredients.map(line => "- " + line)),
+        ...section("Method", recipe.method.map((line, index) => (index + 1) + ". " + line))
+      ].join("\n");
+    };
+    // Recipes you saved for meals that have since been taken off the list.
+    const listed = meals.map(meal => meal.toLowerCase());
+    const samples = Object.values(STARTER_RECIPES);
+    const others = [...recipes.keys()].filter(name =>
+      !listed.includes(name) && !samples.includes(recipes.get(name)));
+
+    const parts = ["WHAT'S FOR TEA?\nSaved on " + new Date().toLocaleDateString("en-GB"), ...meals.map(write)];
+    if (others.length) parts.push("SAVED RECIPES NOT ON THE LIST", ...others.map(write));
+    return parts.join("\n\n--------------------\n\n") + "\n";
+  }
+
+  document.getElementById("download").addEventListener("click", () => {
+    // The first character tells every device to read fractions and accents correctly.
+    const file = new Blob(["\ufeff" + recipesAsText()], { type: "text/plain;charset=utf-8" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(file);
+    link.download = "whats-for-tea-recipes-" + new Date().toLocaleDateString("en-CA") + ".txt";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
   });
 
   // 5. SHARING: the online copy that everyone sees
